@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#111">
+<title>G4 DOOM Pad</title>
+<style>
+  :root { --bg:#111; --btn:#2a2a2a; --btn-on:#b22; --txt:#eee; --dim:#888; }
+  * { box-sizing:border-box; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--txt); font-family:system-ui,sans-serif; overflow:hidden; touch-action:none; }
+  #top { display:flex; gap:8px; align-items:center; padding:6px 10px; height:48px; }
+  #top button { background:#333; color:var(--txt); border:0; border-radius:8px; padding:8px 14px; font-size:15px; }
+  #status { flex:1; color:var(--dim); font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #status.ok { color:#6c6; }
+  #pad { display:grid; grid-template-columns:1fr 1.1fr 1fr; gap:10px; height:calc(100% - 48px); padding:6px 12px 12px; }
+  .col { display:flex; flex-direction:column; gap:10px; justify-content:center; min-height:0; }
+  .row { display:flex; gap:10px; }
+  .btn { flex:1; background:var(--btn); color:var(--txt); border-radius:12px; display:flex; align-items:center; justify-content:center; font-size:16px; font-weight:600; min-height:44px; touch-action:none; }
+  .btn.on { background:var(--btn-on); }
+  #dpad { position:relative; width:min(100%, 42vh + 60px); aspect-ratio:1; margin:0 auto; border-radius:50%; background:#1d1d1d; touch-action:none; }
+  #dpad .a { position:absolute; width:34%; height:34%; display:flex; align-items:center; justify-content:center; font-size:22px; color:var(--dim); border-radius:10px; background:var(--btn); pointer-events:none; }
+  #dpad .a.on { background:var(--btn-on); color:var(--txt); }
+  #dpad .u { left:33%; top:2%; } #dpad .d { left:33%; bottom:2%; }
+  #dpad .l { top:33%; left:2%; } #dpad .r { top:33%; right:2%; }
+  #fire { flex:2.2; font-size:22px; border-radius:50%; aspect-ratio:1; max-height:42vh; align-self:center; width:min(100%, 42vh); }
+  .weap .btn { min-height:40px; font-size:15px; }
+  .small { font-size:14px; }
+  #rotate { display:none; position:fixed; inset:0; background:var(--bg); align-items:center; justify-content:center; font-size:20px; text-align:center; padding:20px; }
+  @media (orientation: portrait) { #rotate { display:flex; } }
+</style>
+</head>
+<body>
+<div id="top">
+  <button id="connect" type="button">Connect</button>
+  <span id="status">Not connected</span>
+  <button id="fs" type="button">Full screen</button>
+</div>
+<div id="pad">
+  <div class="col">
+    <div id="dpad">
+      <div class="a u">&#9650;</div><div class="a d">&#9660;</div>
+      <div class="a l">&#10226;</div><div class="a r">&#10227;</div>
+    </div>
+    <div class="row">
+      <div class="btn" data-bit="4">&#9664; Strafe</div>
+      <div class="btn" data-bit="5">Strafe &#9654;</div>
+    </div>
+  </div>
+  <div class="col">
+    <div class="row">
+      <div class="btn small" data-bit="9">Menu</div>
+      <div class="btn small" data-bit="10">Enter</div>
+      <div class="btn small" data-bit="11">Y</div>
+      <div class="btn small" data-bit="12">Map</div>
+    </div>
+    <div class="row weap">
+      <div class="btn" data-bit="13">1</div><div class="btn" data-bit="14">2</div>
+      <div class="btn" data-bit="15">3</div><div class="btn" data-bit="16">4</div>
+    </div>
+    <div class="row weap">
+      <div class="btn" data-bit="17">5</div><div class="btn" data-bit="18">6</div>
+      <div class="btn" data-bit="19">7</div>
+    </div>
+  </div>
+  <div class="col">
+    <div class="btn" id="fire" data-bit="6">FIRE</div>
+    <div class="row">
+      <div class="btn" data-bit="7">Use</div>
+      <div class="btn" id="run" data-toggle="8">Run</div>
+    </div>
+  </div>
+</div>
+<div id="rotate">Turn the phone sideways</div>
+<script>
+(() => {
+  // Must match g4-btpad.c
+  const SVC = '4a8f0001-6c2b-4f7e-9d3a-1b5e0c7d2f10';
+  const CHR = '4a8f0002-6c2b-4f7e-9d3a-1b5e0c7d2f10';
+  const HEARTBEAT_MS = 200;   // DOOM releases everything after 600 ms of silence
+
+  const statusEl = document.getElementById('status');
+  const connectBtn = document.getElementById('connect');
+  let device = null, chr = null;
+  let state = 0, sent = -1, busy = false;
+
+  function setStatus(text, ok) { statusEl.textContent = text; statusEl.classList.toggle('ok', !!ok); }
+  function setBit(bit, on) { state = on ? (state | (1 << bit)) >>> 0 : (state & ~(1 << bit)) >>> 0; flush(); }
+
+  async function flush() {
+    if (!chr || busy) return;
+    busy = true;
+    try {
+      while (chr && state !== sent) {
+        const s = state;
+        const b = new Uint8Array([s & 255, (s >>> 8) & 255, (s >>> 16) & 255, (s >>> 24) & 255]);
+        if (chr.writeValueWithoutResponse) await chr.writeValueWithoutResponse(b);
+        else await chr.writeValue(b);
+        sent = s;
+      }
+    } catch (e) {
+      setStatus('Write failed: ' + e.message, false);
+    }
+    busy = false;
+  }
+
+  setInterval(() => { if (chr && state !== 0 && !busy) { sent = -1; flush(); } }, HEARTBEAT_MS);
+
+  function onDisconnected() {
+    chr = null; sent = -1;
+    setStatus('Disconnected', false);
+    connectBtn.textContent = 'Connect';
+  }
+
+  async function connect() {
+    if (!navigator.bluetooth) {
+      setStatus('No Web Bluetooth here. Use Chrome on Android, page served over https.', false);
+      return;
+    }
+    try {
+      if (!device) {
+        device = await navigator.bluetooth.requestDevice({
+          filters: [{ services: [SVC] }, { name: 'G4-DOOM' }],
+          optionalServices: [SVC]
+        });
+        device.addEventListener('gattserverdisconnected', onDisconnected);
+      }
+      setStatus('Connecting...', false);
+      const server = await device.gatt.connect();
+      const svc = await server.getPrimaryService(SVC);
+      chr = await svc.getCharacteristic(CHR);
+      sent = -1;
+      setStatus('Connected to ' + (device.name || 'G4-DOOM'), true);
+      connectBtn.textContent = 'Reconnect';
+      flush();
+    } catch (e) {
+      chr = null;
+      setStatus('Connect failed: ' + e.message, false);
+    }
+  }
+  connectBtn.addEventListener('click', connect);
+
+  document.getElementById('fs').addEventListener('click', async () => {
+    try {
+      await document.documentElement.requestFullscreen();
+      if (screen.orientation && screen.orientation.lock) await screen.orientation.lock('landscape');
+    } catch (e) { /* not fatal */ }
+  });
+
+  function buzz() { if (navigator.vibrate) navigator.vibrate(12); }
+
+  // Momentary buttons
+  document.querySelectorAll('.btn[data-bit]').forEach(el => {
+    const bit = parseInt(el.dataset.bit, 10);
+    let pid = null;
+    const down = e => {
+      e.preventDefault();
+      if (pid !== null) return;
+      pid = e.pointerId;
+      try { el.setPointerCapture(pid); } catch (_) {}
+      el.classList.add('on'); buzz(); setBit(bit, true);
+    };
+    const up = e => {
+      if (e.pointerId !== pid) return;
+      pid = null; el.classList.remove('on'); setBit(bit, false);
+    };
+    el.addEventListener('pointerdown', down);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+    el.addEventListener('lostpointercapture', up);
+  });
+
+  // Toggle buttons (Run)
+  document.querySelectorAll('.btn[data-toggle]').forEach(el => {
+    const bit = parseInt(el.dataset.toggle, 10);
+    el.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      const on = !el.classList.contains('on');
+      el.classList.toggle('on', on); buzz(); setBit(bit, on);
+    });
+  });
+
+  // D-pad: one finger, 8 directions. Bits 0 up, 1 down, 2 left, 3 right.
+  const dpad = document.getElementById('dpad');
+  const arrows = { 0: dpad.querySelector('.u'), 1: dpad.querySelector('.d'), 2: dpad.querySelector('.l'), 3: dpad.querySelector('.r') };
+  let dpid = null, dbits = 0;
+  function setD(bits) {
+    if (bits === dbits) return;
+    if (bits & ~dbits) buzz();
+    dbits = bits;
+    for (let i = 0; i < 4; i++) arrows[i].classList.toggle('on', !!(bits & (1 << i)));
+    state = ((state & ~0xF) | bits) >>> 0;
+    flush();
+  }
+  function dpadAt(e) {
+    const r = dpad.getBoundingClientRect();
+    const dx = (e.clientX - (r.left + r.width / 2)) / (r.width / 2);
+    const dy = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
+    if (Math.hypot(dx, dy) < 0.2) return 0;            // dead zone
+    const t = 0.38;                                      // diagonal threshold
+    let b = 0;
+    if (dy < -t) b |= 1; if (dy > t) b |= 2;
+    if (dx < -t) b |= 4; if (dx > t) b |= 8;
+    return b;
+  }
+  dpad.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    if (dpid !== null) return;
+    dpid = e.pointerId;
+    try { dpad.setPointerCapture(dpid); } catch (_) {}
+    setD(dpadAt(e));
+  });
+  dpad.addEventListener('pointermove', e => { if (e.pointerId === dpid) setD(dpadAt(e)); });
+  const dEnd = e => { if (e.pointerId === dpid) { dpid = null; setD(0); } };
+  dpad.addEventListener('pointerup', dEnd);
+  dpad.addEventListener('pointercancel', dEnd);
+  dpad.addEventListener('lostpointercapture', dEnd);
+
+  document.addEventListener('contextmenu', e => e.preventDefault());
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {           // release everything if the page is hidden
+      state &= 0x100;                // keep Run toggle
+      document.querySelectorAll('.btn[data-bit].on').forEach(el => el.classList.remove('on'));
+      setD(0); flush();
+    }
+  });
+})();
+</script>
+</body>
+</html>
